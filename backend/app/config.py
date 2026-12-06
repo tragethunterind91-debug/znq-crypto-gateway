@@ -4,6 +4,7 @@ import os
 import re
 from dataclasses import dataclass
 from typing import Mapping
+from urllib.parse import urlparse
 
 MOCK_NETWORK_ID = "ZNQ-MOCKNET-1"
 MOCK_ASSET_ID = "ZNQ-MOCK-USD6"
@@ -26,43 +27,36 @@ class Settings:
     mock_asset_id: str
     bind_host: str
     dev_admin_token: str
+    dynamodb_endpoint_url: str
+    dynamodb_table_name: str
+    project_id: str
+    project_hmac_secret: str
 
 
 def settings_from_mapping(env: Mapping[str, str]) -> Settings:
-    app_env = env.get("APP_ENV", "")
-    if app_env != "development":
+    if env.get("APP_ENV") != "development":
         raise ConfigurationError("APP_ENV must be exactly 'development'.")
-
     if env.get("MOCK_MODE", "").lower() not in TRUTHY:
         raise ConfigurationError("MOCK_MODE must be enabled.")
 
-    # Fail closed on common live payment or signing configuration names. Values are never logged.
+    forbidden_name_parts = ("PRIVATE_KEY", "SEED_PHRASE", "SIGNING", "RPC_URL", "WITHDRAWAL", "MAINNET")
     for key, value in env.items():
         normalized = re.sub(r"[^A-Z0-9]", "_", key.upper())
-        if not value:
-            continue
-        if any(marker in normalized for marker in ("PRIVATE_KEY", "SEED_PHRASE", "SIGNING", "RPC_URL", "WITHDRAWAL")):
+        if any(part in normalized for part in forbidden_name_parts) and value:
             raise ConfigurationError(f"Prohibited signing/provider configuration is present: {key}.")
         if "LIVE_PAYMENT" in normalized and value.lower() in TRUTHY:
             raise ConfigurationError("Live-payment configuration is prohibited.")
-        if "MAINNET" in normalized and value.lower() in TRUTHY:
-            raise ConfigurationError("Production network configuration is prohibited.")
+        if normalized in {"NETWORK_ID", "BLOCKCHAIN_NETWORK", "CHAIN_ID"} and value and value != MOCK_NETWORK_ID:
+            raise ConfigurationError(f"Unsupported network configuration: {key}.")
+        if normalized in {"ASSET_ID", "TOKEN_CONTRACT_ADDRESS"} and value:
+            raise ConfigurationError(f"Alternate asset configuration is prohibited: {key}.")
 
     network_id = env.get("MOCK_NETWORK_ID", "")
+    asset_id = env.get("MOCK_ASSET_ID", "")
     if network_id != MOCK_NETWORK_ID:
         raise ConfigurationError("Only the approved fictional mock network is permitted.")
-
-    asset_id = env.get("MOCK_ASSET_ID", "")
     if asset_id != MOCK_ASSET_ID:
         raise ConfigurationError("Only the approved fictional mock asset is permitted.")
-
-    # Reject alternate conventional network/asset settings instead of silently ignoring them.
-    for key in ("NETWORK_ID", "BLOCKCHAIN_NETWORK", "CHAIN_ID"):
-        if env.get(key) and env[key] != MOCK_NETWORK_ID:
-            raise ConfigurationError(f"Unsupported network configuration: {key}.")
-    for key in ("ASSET_ID", "TOKEN_CONTRACT_ADDRESS"):
-        if env.get(key):
-            raise ConfigurationError(f"Real or alternate asset configuration is prohibited: {key}.")
 
     bind_host = env.get("BIND_HOST", "")
     if bind_host not in LOOPBACK_HOSTS:
@@ -72,13 +66,31 @@ def settings_from_mapping(env: Mapping[str, str]) -> Settings:
     if len(admin_token) < 32:
         raise ConfigurationError("ZNQ_DEV_ADMIN_TOKEN must contain at least 32 characters.")
 
+    endpoint = env.get("DYNAMODB_ENDPOINT_URL", "")
+    parsed = urlparse(endpoint)
+    if parsed.scheme != "http" or parsed.hostname not in LOOPBACK_HOSTS or not parsed.port:
+        raise ConfigurationError("DYNAMODB_ENDPOINT_URL must point to a local DynamoDB emulator over HTTP.")
+
+    table = env.get("DYNAMODB_TABLE_NAME", "")
+    if not table or not table.startswith("znq-mock-"):
+        raise ConfigurationError("DYNAMODB_TABLE_NAME must use the znq-mock- prefix.")
+
+    project_id = env.get("ZNQ_PROJECT_ID", "")
+    project_secret = env.get("ZNQ_PROJECT_HMAC_SECRET", "")
+    if not project_id or len(project_secret) < 32:
+        raise ConfigurationError("A mock project ID and HMAC secret of at least 32 characters are required.")
+
     return Settings(
-        app_env=app_env,
+        app_env="development",
         mock_mode=True,
         mock_network_id=network_id,
         mock_asset_id=asset_id,
         bind_host=bind_host,
         dev_admin_token=admin_token,
+        dynamodb_endpoint_url=endpoint,
+        dynamodb_table_name=table,
+        project_id=project_id,
+        project_hmac_secret=project_secret,
     )
 
 

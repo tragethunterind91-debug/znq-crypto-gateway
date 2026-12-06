@@ -1,57 +1,49 @@
 # ZNQ Crypto Payment Gateway
 
-Mock-only development foundation for ZNQ Network. This increment intentionally contains no payment processing, blockchain integration, wallet operations, transfers, withdrawals, or customer accounts.
+This repository is the mock-only ZNQ Network gateway application. It contains no production wallet signing, live network integration, settlement, forwarding, or withdrawals. Current invoice endpoints create persistent records only; no browser action can mark an invoice paid.
 
 ## Isolated local development
 
-Requirements: Python 3.11+ and Node.js 20+ with npm. Run the backend and frontend on loopback only. Do not expose these development services to a network.
+Use Python 3.11+, Node.js 20+, and Docker only for local DynamoDB persistence. Keep all services bound to loopback. Do not expose them to a network.
 
-### Backend
+1. Start DynamoDB Local:
 
-```bash
-python -m venv .venv
-source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install -r backend/requirements-dev.txt
-export APP_ENV=development
-export MOCK_MODE=true
-export MOCK_NETWORK_ID=ZNQ-MOCKNET-1
-export MOCK_ASSET_ID=ZNQ-MOCK-USD6
-export BIND_HOST=127.0.0.1
-export ZNQ_DEV_ADMIN_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-PYTHONPATH=backend uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+   ```bash
+   docker run --rm --name znq-dynamodb-local -p 127.0.0.1:8001:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb
+   ```
 
-Keep the generated admin token private. Enter it in the local admin form. Authentication is intentionally limited to explicit local-development configuration, loopback binding, and a strong configured token. The app refuses other environments, network/asset identifiers, live-payment settings, and signing configuration.
+2. Create and activate a Python virtual environment, install backend development requirements, and load local environment settings. Copy `.env.example` to `.env`, generate fresh local secrets (do not commit `.env`), then export its values in your shell. Set `ZNQ_DEV_ADMIN_TOKEN` and `ZNQ_PROJECT_HMAC_SECRET` to independent random values of at least 32 characters.
 
-### Frontend
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate
+   python -m pip install -r backend/requirements-dev.txt
+   set -a; source .env; set +a
+   PYTHONPATH=backend uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
 
-In another terminal, from the repository root:
+   On Windows, use PowerShell equivalents to activate the venv and set environment variables. The API validates the DynamoDB endpoint as loopback HTTP and only accepts the fictional mock network/asset IDs.
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
+3. In a separate terminal, install and start the frontend:
 
-Open the loopback URL printed by Vite (normally `http://127.0.0.1:5173`). Vite proxies `/api` requests to the loopback backend. The frontend is only a foundation and local admin-authentication shell; it does not offer customer checkout or payment functionality.
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
 
-### Tests
+4. Run backend checks:
 
-With the virtual environment active and from the repository root:
+   ```bash
+   PYTHONPATH=backend pytest -q backend/tests
+   ```
 
-```bash
-PYTHONPATH=backend pytest -q backend/tests
-```
+## Current implemented workflow boundary
 
-Frontend type-check/build:
+- Product invoice creation requires an HMAC-signed ZNQ project request, a replay-resistant nonce, a persistent idempotency key, and a product found in the mock trusted pricing catalog (`mock-product-60`: USD 60 original, USD 10 discount, USD 50 final).
+- Guest donation invoices are separate records; minimum USD 0.01, no application maximum, optional donor details, and opaque checkout capability.
+- Product and donation invoice, quote, and event records persist in DynamoDB Local using conditional transactional writes. Financial events are application-enforced append-only; status is a versioned projection.
+- Checkout/status access is scoped to the invoice capability. Customer manual rechecks are capped at three and do not initiate payment verification.
+- Invoices remain `CREATED`. Payment observation, verification, finality, reconciliation, receipts, fulfilment, wallet operations, transfers, and settlement are not implemented. No testnet or live network is connected.
 
-```bash
-cd frontend
-npm run build
-```
-
-## Configuration contract
-
-The backend requires `APP_ENV=development`, `MOCK_MODE=true`, `MOCK_NETWORK_ID=ZNQ-MOCKNET-1`, `MOCK_ASSET_ID=ZNQ-MOCK-USD6`, and `BIND_HOST=127.0.0.1`. It uses a fictional six-decimal mock stablecoin, a 1:1 mock USD conversion, and a 30-minute invoice-expiry default for the approved contract; no invoice or payment processing is implemented in this increment. A local admin token of at least 32 characters is required. Never configure a real network, real asset, private key, seed phrase, signing option, or live-payment mode.
-
-Customer login is not implemented. Product and donation data models and payment workflows are also not implemented in this foundation.
+The local admin sign-in is an isolated development convenience, not production authentication. It is process-local and unavailable when configuration is not explicitly local development. Do not deploy it.
