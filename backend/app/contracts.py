@@ -64,7 +64,9 @@ class InvoiceCreatedResponse(BaseModel):
     status: str
     created_at: int
     expires_at: int
+    mock_address: str
     checkout_capability: str
+    capability_expires_at: int
 
 
 class InvoiceStatusResponse(BaseModel):

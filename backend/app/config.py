@@ -11,6 +11,7 @@ MOCK_ASSET_ID = "ZNQ-MOCK-USD6"
 MOCK_ASSET_DECIMALS = 6
 MOCK_USD_RATE = "1"
 MOCK_INVOICE_EXPIRY_SECONDS = 1800
+CHECKOUT_CAPABILITY_SECONDS = 24 * 60 * 60
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 TRUTHY = {"1", "true", "yes", "on"}
 
@@ -31,6 +32,7 @@ class Settings:
     dynamodb_table_name: str
     project_id: str
     project_hmac_secret: str
+    authorized_project_ids: tuple[str, ...]
 
 
 def settings_from_mapping(env: Mapping[str, str]) -> Settings:
@@ -39,13 +41,15 @@ def settings_from_mapping(env: Mapping[str, str]) -> Settings:
     if env.get("MOCK_MODE", "").lower() not in TRUTHY:
         raise ConfigurationError("MOCK_MODE must be enabled.")
 
-    forbidden_name_parts = ("PRIVATE_KEY", "SEED_PHRASE", "SIGNING", "RPC_URL", "WITHDRAWAL", "MAINNET")
+    forbidden_name_parts = ("PRIVATE_KEY", "SEED_PHRASE", "SIGNING", "RPC_URL", "WITHDRAWAL", "FORWARDING", "MAINNET")
+    forbidden_live_values = {"1", "true", "yes", "on", "enabled", "production", "live"}
     for key, value in env.items():
         normalized = re.sub(r"[^A-Z0-9]", "_", key.upper())
-        if any(part in normalized for part in forbidden_name_parts) and value:
+        normalized_value = value.strip().lower()
+        if any(part in normalized for part in forbidden_name_parts) and normalized_value:
             raise ConfigurationError(f"Prohibited signing/provider configuration is present: {key}.")
-        if "LIVE_PAYMENT" in normalized and value.lower() in TRUTHY:
-            raise ConfigurationError("Live-payment configuration is prohibited.")
+        if any(part in normalized for part in ("LIVE_PAYMENT", "PRODUCTION_NETWORK", "PRODUCTION_ASSET")) and normalized_value in forbidden_live_values:
+            raise ConfigurationError("Live-payment or production-network configuration is prohibited.")
         if normalized in {"NETWORK_ID", "BLOCKCHAIN_NETWORK", "CHAIN_ID"} and value and value != MOCK_NETWORK_ID:
             raise ConfigurationError(f"Unsupported network configuration: {key}.")
         if normalized in {"ASSET_ID", "TOKEN_CONTRACT_ADDRESS"} and value:
@@ -70,7 +74,6 @@ def settings_from_mapping(env: Mapping[str, str]) -> Settings:
     parsed = urlparse(endpoint)
     if parsed.scheme != "http" or parsed.hostname not in LOOPBACK_HOSTS or not parsed.port:
         raise ConfigurationError("DYNAMODB_ENDPOINT_URL must point to a local DynamoDB emulator over HTTP.")
-
     table = env.get("DYNAMODB_TABLE_NAME", "")
     if not table or not table.startswith("znq-mock-"):
         raise ConfigurationError("DYNAMODB_TABLE_NAME must use the znq-mock- prefix.")
@@ -79,18 +82,15 @@ def settings_from_mapping(env: Mapping[str, str]) -> Settings:
     project_secret = env.get("ZNQ_PROJECT_HMAC_SECRET", "")
     if not project_id or len(project_secret) < 32:
         raise ConfigurationError("A mock project ID and HMAC secret of at least 32 characters are required.")
+    configured_projects = tuple(sorted(set(filter(None, (item.strip() for item in env.get("ZNQ_AUTHORIZED_PROJECT_IDS", project_id).split(","))))))
+    if project_id not in configured_projects or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", item) for item in configured_projects):
+        raise ConfigurationError("Authorized ZNQ project identifiers are invalid or omit ZNQ_PROJECT_ID.")
 
     return Settings(
-        app_env="development",
-        mock_mode=True,
-        mock_network_id=network_id,
-        mock_asset_id=asset_id,
-        bind_host=bind_host,
-        dev_admin_token=admin_token,
-        dynamodb_endpoint_url=endpoint,
-        dynamodb_table_name=table,
-        project_id=project_id,
-        project_hmac_secret=project_secret,
+        app_env="development", mock_mode=True, mock_network_id=network_id, mock_asset_id=asset_id,
+        bind_host=bind_host, dev_admin_token=admin_token, dynamodb_endpoint_url=endpoint,
+        dynamodb_table_name=table, project_id=project_id, project_hmac_secret=project_secret,
+        authorized_project_ids=configured_projects,
     )
 
 
